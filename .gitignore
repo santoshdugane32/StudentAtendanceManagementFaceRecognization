@@ -1,3 +1,52 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
 
+# Python virtual environments & caches
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Biometric data & face images
 face_storage.json
+faces/
+uploads/
+student_images/
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.bmp
+
+# InsightFace / ML model caches & weights
 .insightface/
+models/
+*.onnx
+*.pt
+*.pth
+*.bin
+*.pkl
+*.npy
+*.npz
+*.h5
+*.keras
+*.tflite
+
+# Database dumps, keys & logs
+*.db
+*.sqlite
+*.sqlite3
+*.sql
+*.dump
+*.pem
+*.key
+*.log
+
+# Editors & OS
+.idea/
+.vscode/
+.DS_Store
