@@ -41,6 +41,7 @@ models/
 *.sqlite
 *.sqlite3
 *.sql
+!sql/*.sql
 *.dump
 *.pem
 *.key
