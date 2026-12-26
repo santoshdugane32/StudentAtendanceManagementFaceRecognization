@@ -1,0 +1,41 @@
+-- OPTIONAL future schema improvements & vector indexing.
+-- DO NOT run automatically against the live database without explicit approval.
+--
+-- Current state in attendance_db (as of inspection):
+--   - PostgreSQL 16.13, pgvector 0.8.7 enabled
+--   - public.student_faces has 8 rows, exact sequential scan via cosine distance (<=>)
+--   - Exact sequential scan is recommended under ~5,000-10,000 rows (100% recall, zero index overhead).
+
+-- ---------------------------------------------------------------------------
+-- 1. Optional audit column: updated_at
+-- ---------------------------------------------------------------------------
+-- ALTER TABLE public.student_faces
+--     ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW();
+
+-- ---------------------------------------------------------------------------
+-- 2. Optional HNSW cosine index (recommended when scaling past ~10,000 faces)
+-- ---------------------------------------------------------------------------
+-- Trade-offs:
+--   - Exact scan (no ANN index): 100% recall, <1 ms at <=1k rows, linear growth.
+--   - HNSW (vector_cosine_ops):  High recall (~95-99%+), fast sub-linear search,
+--                                no training step needed, higher RAM & build time.
+--   - IVFFlat (vector_cosine_ops): Smaller index & faster build, but requires
+--                                representative data BEFORE build and needs tuning
+--                                (lists ~= sqrt(rows)) + lower recall without higher probes.
+--
+-- IMPORTANT: Use CONCURRENTLY in production to avoid blocking writes.
+--
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_student_faces_embedding_hnsw
+--     ON public.student_faces
+--     USING hnsw (face_embedding vector_cosine_ops)
+--     WITH (m = 16, ef_construction = 64);
+--
+-- After creating HNSW, tune per-query recall if needed:
+--   SET hnsw.ef_search = 64;
+--
+-- Verify query plan with:
+--   EXPLAIN ANALYZE
+--   SELECT student_id, 1 - (face_embedding <=> '[...]'::vector) AS similarity
+--   FROM public.student_faces
+--   ORDER BY face_embedding <=> '[...]'::vector
+--   LIMIT 1;
