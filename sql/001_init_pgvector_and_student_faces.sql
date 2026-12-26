@@ -20,6 +20,6 @@ CREATE TABLE IF NOT EXISTS public.student_faces (
 -- CREATE ROLE attendease_face_svc WITH LOGIN PASSWORD 'replace_with_strong_password';
 -- GRANT CONNECT ON DATABASE attendance_db TO attendease_face_svc;
 -- GRANT USAGE ON SCHEMA public TO attendease_face_svc;
--- GRANT SELECT ON TABLE public.students TO attendease_face_svc;
+-- GRANT SELECT (id) ON TABLE public.students TO attendease_face_svc;
 -- GRANT SELECT, INSERT ON TABLE public.student_faces TO attendease_face_svc;
 -- GRANT USAGE, SELECT ON SEQUENCE public.student_faces_id_seq TO attendease_face_svc;
