@@ -30,6 +30,8 @@ from config import Settings  # noqa: E402
 from db import DatabasePool  # noqa: E402
 import main as face_main  # noqa: E402
 
+EXPECTED_TEST_HOST = "127.0.0.1"
+EXPECTED_TEST_PORT = 55432
 EXPECTED_TEST_DB = "attendease_pgvector_test"
 TEST_SERVICE_KEY = "pgvector-integration-test-key"
 
@@ -62,17 +64,40 @@ def _vector_with_cosine(base: np.ndarray, ortho: np.ndarray, cosine: float) -> n
     return vec / np.linalg.norm(vec)
 
 
+def validate_pg_test_target(
+    host: str | None,
+    raw_port: str | None,
+    dbname: str | None,
+) -> tuple[str, int, str]:
+    """Fail closed unless host, port, and database match the exact isolated target.
+
+    Never echoes arbitrary input values, credentials, or connection strings.
+    """
+    if host != EXPECTED_TEST_HOST:
+        raise RuntimeError("Refusing pgvector test: host must be exactly 127.0.0.1")
+    if raw_port is None or not raw_port:
+        raise RuntimeError("Refusing pgvector test: port must be a valid integer")
+    try:
+        port = int(raw_port)
+    except ValueError as exc:
+        raise RuntimeError("Refusing pgvector test: port must be a valid integer") from exc
+    if raw_port != str(EXPECTED_TEST_PORT) or port == 5432 or port != EXPECTED_TEST_PORT:
+        raise RuntimeError("Refusing pgvector test: port must be exactly 55432")
+    if dbname != EXPECTED_TEST_DB:
+        raise RuntimeError(
+            "Refusing pgvector test: database must be exactly attendease_pgvector_test"
+        )
+    return host, port, dbname
+
+
 def _test_settings() -> Settings:
-    host = os.getenv("PG_TEST_HOST", "127.0.0.1")
-    port = int(os.getenv("PG_TEST_PORT", "55432"))
-    dbname = os.getenv("PG_TEST_DB", EXPECTED_TEST_DB)
+    host, port, dbname = validate_pg_test_target(
+        os.getenv("PG_TEST_HOST", EXPECTED_TEST_HOST),
+        os.getenv("PG_TEST_PORT", str(EXPECTED_TEST_PORT)),
+        os.getenv("PG_TEST_DB", EXPECTED_TEST_DB),
+    )
     user = os.getenv("PG_TEST_USER", "attendease_test")
     password = os.getenv("PG_TEST_PASSWORD", "")
-
-    if dbname.lower() == "attendance_db" or port == 5432:
-        raise RuntimeError(
-            "Refusing to run pgvector integration tests against attendance_db or port 5432"
-        )
 
     return Settings(
         db_host=host,
@@ -96,6 +121,59 @@ def _test_settings() -> Settings:
     )
 
 
+class PgVectorSafetyGuardTests(unittest.TestCase):
+    """Offline tests for the pre-connection target guard (never skipped)."""
+
+    def test_accepts_exact_isolated_target_only(self) -> None:
+        self.assertEqual(
+            validate_pg_test_target("127.0.0.1", "55432", "attendease_pgvector_test"),
+            ("127.0.0.1", 55432, "attendease_pgvector_test"),
+        )
+
+    def test_rejects_unsafe_malformed_and_padded_targets_without_echoing_values(self) -> None:
+        sentinel = "sentinel-never-echo"
+        invalid_targets = [
+            # Null, blank, and whitespace-padded
+            (None, "55432", "attendease_pgvector_test"),
+            ("", "55432", "attendease_pgvector_test"),
+            ("   ", "55432", "attendease_pgvector_test"),
+            (" 127.0.0.1", "55432", "attendease_pgvector_test"),
+            ("127.0.0.1 ", "55432", "attendease_pgvector_test"),
+            ("127.0.0.1", None, "attendease_pgvector_test"),
+            ("127.0.0.1", "", "attendease_pgvector_test"),
+            ("127.0.0.1", "   ", "attendease_pgvector_test"),
+            ("127.0.0.1", " 55432", "attendease_pgvector_test"),
+            ("127.0.0.1", "55432 ", "attendease_pgvector_test"),
+            ("127.0.0.1", "55432", None),
+            ("127.0.0.1", "55432", ""),
+            ("127.0.0.1", "55432", "   "),
+            ("127.0.0.1", "55432", " attendease_pgvector_test"),
+            ("127.0.0.1", "55432", "attendease_pgvector_test "),
+            # Non-127.0.0.1 hosts
+            ("localhost", "55432", "attendease_pgvector_test"),
+            ("::1", "55432", "attendease_pgvector_test"),
+            ("[::1]", "55432", "attendease_pgvector_test"),
+            ("10.0.0.5", "55432", "attendease_pgvector_test"),
+            (f"db.{sentinel}.local", "55432", "attendease_pgvector_test"),
+            # Invalid ports
+            ("127.0.0.1", "5432", "attendease_pgvector_test"),
+            ("127.0.0.1", "55433", "attendease_pgvector_test"),
+            ("127.0.0.1", "+55432", "attendease_pgvector_test"),
+            ("127.0.0.1", "055432", "attendease_pgvector_test"),
+            ("127.0.0.1", f"port-{sentinel}", "attendease_pgvector_test"),
+            # Non-test or manipulated database names
+            ("127.0.0.1", "55432", "attendance_db"),
+            ("127.0.0.1", "55432", "ATTENDANCE_DB"),
+            ("127.0.0.1", "55432", f"other_db_{sentinel}"),
+            ("127.0.0.1", "55432", "ATTENDEASE_PGVECTOR_TEST"),
+            ("127.0.0.1", "55432", f"attendease_pgvector_test?options={sentinel}"),
+        ]
+        for host, raw_port, dbname in invalid_targets:
+            with self.assertRaises(RuntimeError) as ctx:
+                validate_pg_test_target(host, raw_port, dbname)
+            self.assertNotIn(sentinel, str(ctx.exception))
+
+
 @unittest.skipUnless(
     os.getenv("PG_TEST_ENABLED") == "true",
     "Set PG_TEST_ENABLED=true with an isolated PostgreSQL+pgvector test database to run.",
@@ -112,8 +190,13 @@ class PgVectorIntegrationTests(unittest.TestCase):
             with conn.cursor() as cur:
                 cur.execute("SELECT current_database(), inet_server_port()")
                 db_name, port = cur.fetchone()
-                if db_name != EXPECTED_TEST_DB or db_name == "attendance_db" or port == 5432:
-                    raise RuntimeError(f"Unsafe test target rejected: db={db_name}, port={port}")
+                if (
+                    db_name != EXPECTED_TEST_DB
+                    or db_name == "attendance_db"
+                    or port == 5432
+                    or port != EXPECTED_TEST_PORT
+                ):
+                    raise RuntimeError("Unsafe test target rejected")
 
                 # Create minimal students parent table matching Spring Boot schema.
                 cur.execute(
