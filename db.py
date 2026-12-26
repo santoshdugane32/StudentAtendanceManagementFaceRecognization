@@ -36,17 +36,25 @@ class DatabasePool:
             if self._pool is not None:
                 return
             try:
-                self._pool = pool.ThreadedConnectionPool(
-                    minconn=self._settings.db_pool_min,
-                    maxconn=self._settings.db_pool_max,
-                    host=self._settings.db_host,
-                    port=self._settings.db_port,
-                    dbname=self._settings.db_name,
-                    user=self._settings.db_user,
-                    password=self._settings.db_password,
-                    connect_timeout=self._settings.db_connect_timeout,
-                    options=f"-c statement_timeout={self._settings.db_statement_timeout_ms}",
-                )
+                pool_kwargs: dict[str, object] = {
+                    "minconn": self._settings.db_pool_min,
+                    "maxconn": self._settings.db_pool_max,
+                    "host": self._settings.db_host,
+                    "port": self._settings.db_port,
+                    "dbname": self._settings.db_name,
+                    "user": self._settings.db_user,
+                    "password": self._settings.db_password,
+                    "connect_timeout": self._settings.db_connect_timeout,
+                    "options": f"-c statement_timeout={self._settings.db_statement_timeout_ms}",
+                }
+                sslmode = (self._settings.db_sslmode or "").strip().lower()
+                if sslmode:
+                    pool_kwargs["sslmode"] = sslmode
+                sslrootcert = (self._settings.db_sslrootcert or "").strip()
+                if sslrootcert and sslmode != "disable":
+                    pool_kwargs["sslrootcert"] = sslrootcert
+
+                self._pool = pool.ThreadedConnectionPool(**pool_kwargs)
                 logger.info(
                     "Initialized PostgreSQL connection pool (min=%s, max=%s)",
                     self._settings.db_pool_min,

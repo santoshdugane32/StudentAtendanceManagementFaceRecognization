@@ -162,8 +162,62 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn(short_secret, str(ctx.exception))
         self.assertIn("32", str(ctx.exception))
 
-        prod_strong = config.Settings(**{**base.__dict__, "environment": "production", "service_api_key": "k" * 32})
+        prod_strong = config.Settings(
+            **{
+                **base.__dict__,
+                "environment": "production",
+                "service_api_key": "k" * 32,
+                "db_sslmode": "require",
+            }
+        )
         config.validate_production_settings(prod_strong)
+
+    def test_db_sslmode_defaults_validation_and_ca_file_checks(self):
+        import tempfile
+
+        # Development default is "prefer".
+        with patch.dict(os.environ, {}, clear=True):
+            dev = config.load_settings()
+        self.assertEqual(dev.db_sslmode, "prefer")
+        self.assertEqual(dev.db_sslrootcert, "")
+        self.assertEqual(dev.similarity_threshold, 0.50)
+        self.assertEqual(dev.duplicate_threshold, 0.55)
+
+        # Production default is "require".
+        with patch.dict(os.environ, {"FACE_ENV": "production"}, clear=True):
+            prod = config.load_settings()
+        self.assertEqual(prod.db_sslmode, "require")
+
+        # Unknown SSL mode rejected.
+        with patch.dict(os.environ, {"FACE_DB_SSLMODE": "bogus"}, clear=True):
+            with self.assertRaises(ValueError):
+                config.load_settings()
+
+        # Production rejects disable, allow, and prefer.
+        base_prod = config.Settings(**{**prod.__dict__, "service_api_key": "k" * 32})
+        for insecure_mode in ("disable", "allow", "prefer"):
+            s_bad = config.Settings(**{**base_prod.__dict__, "db_sslmode": insecure_mode})
+            with self.assertRaises(ValueError):
+                config.validate_production_settings(s_bad)
+
+        # verify-ca and verify-full require existing readable CA file in production.
+        for ca_mode in ("verify-ca", "verify-full"):
+            s_missing_ca = config.Settings(**{**base_prod.__dict__, "db_sslmode": ca_mode, "db_sslrootcert": ""})
+            with self.assertRaises(ValueError):
+                config.validate_production_settings(s_missing_ca)
+
+            s_bad_path = config.Settings(**{**base_prod.__dict__, "db_sslmode": ca_mode, "db_sslrootcert": r"Z:\nonexistent\ca.pem"})
+            with self.assertRaises(ValueError) as ctx:
+                config.validate_production_settings(s_bad_path)
+            self.assertNotIn("nonexistent", str(ctx.exception))
+
+            with tempfile.NamedTemporaryFile(delete=False) as tf:
+                ca_path = tf.name
+            try:
+                s_ok = config.Settings(**{**base_prod.__dict__, "db_sslmode": ca_mode, "db_sslrootcert": ca_path})
+                config.validate_production_settings(s_ok)
+            finally:
+                os.remove(ca_path)
 
 
 class ValidationTests(unittest.IsolatedAsyncioTestCase):
@@ -259,6 +313,34 @@ class DatabasePoolTests(unittest.TestCase):
 
         fake_conn.rollback.assert_called_once()
         raw_pool.putconn.assert_called_once_with(fake_conn, close=True)
+
+    def test_init_pool_passes_sslmode_and_sslrootcert_appropriately(self):
+        # Default dev passes sslmode="prefer" and omits sslrootcert when empty.
+        with patch("db.pool.ThreadedConnectionPool") as mock_pool:
+            db.DatabasePool(self.settings).init_pool()
+        kwargs = mock_pool.call_args.kwargs
+        self.assertEqual(kwargs.get("sslmode"), "prefer")
+        self.assertNotIn("sslrootcert", kwargs)
+
+        # verify-full passes both sslmode and sslrootcert.
+        tls_settings = config.Settings(
+            **{**self.settings.__dict__, "db_sslmode": "verify-full", "db_sslrootcert": "/etc/ssl/rds/global-bundle.pem"}
+        )
+        with patch("db.pool.ThreadedConnectionPool") as mock_pool:
+            db.DatabasePool(tls_settings).init_pool()
+        kwargs = mock_pool.call_args.kwargs
+        self.assertEqual(kwargs.get("sslmode"), "verify-full")
+        self.assertEqual(kwargs.get("sslrootcert"), "/etc/ssl/rds/global-bundle.pem")
+
+        # disable omits sslrootcert even if configured.
+        disabled_settings = config.Settings(
+            **{**self.settings.__dict__, "db_sslmode": "disable", "db_sslrootcert": "/etc/ssl/rds/global-bundle.pem"}
+        )
+        with patch("db.pool.ThreadedConnectionPool") as mock_pool:
+            db.DatabasePool(disabled_settings).init_pool()
+        kwargs = mock_pool.call_args.kwargs
+        self.assertEqual(kwargs.get("sslmode"), "disable")
+        self.assertNotIn("sslrootcert", kwargs)
 
     def test_check_health_states(self):
         pool_mgr = db.DatabasePool(self.settings)

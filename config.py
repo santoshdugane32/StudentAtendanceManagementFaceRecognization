@@ -17,6 +17,9 @@ load_dotenv(dotenv_path=ENV_FILE, override=False)
 
 MIN_SERVICE_API_KEY_LENGTH = 32
 _PRODUCTION_ENVS = frozenset({"prod", "production"})
+_ALLOWED_SSLMODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
+_PRODUCTION_SSLMODES = frozenset({"require", "verify-ca", "verify-full"})
+_CA_REQUIRED_SSLMODES = frozenset({"verify-ca", "verify-full"})
 
 
 def _get_env(primary: str, fallback: str | None = None, default: str = "") -> str:
@@ -109,6 +112,8 @@ class Settings:
     service_api_key_header: str
     environment: str = "development"
     docs_enabled: bool = False
+    db_sslmode: str = "prefer"
+    db_sslrootcert: str = ""
 
     @property
     def is_production(self) -> bool:
@@ -116,10 +121,17 @@ class Settings:
 
 
 def validate_production_settings(settings: Settings) -> None:
-    """Fail fast in production if required service-key security is missing or weak.
+    """Fail fast in production if required service-key or DB TLS settings are missing or weak.
 
-    Never includes secret values or key lengths in error messages.
+    Never includes secret values, key lengths, or certificate contents in error messages.
     """
+    sslmode = (settings.db_sslmode or "").strip().lower()
+    if sslmode and sslmode not in _ALLOWED_SSLMODES:
+        raise ValueError(
+            "FACE_DB_SSLMODE must be one of: "
+            + ", ".join(sorted(_ALLOWED_SSLMODES))
+        )
+
     if not settings.is_production:
         return
     if not settings.service_api_key or len(settings.service_api_key) < MIN_SERVICE_API_KEY_LENGTH:
@@ -127,6 +139,21 @@ def validate_production_settings(settings: Settings) -> None:
             "FACE_SERVICE_API_KEY must be configured with at least "
             f"{MIN_SERVICE_API_KEY_LENGTH} characters in production"
         )
+    if sslmode not in _PRODUCTION_SSLMODES:
+        raise ValueError(
+            "FACE_DB_SSLMODE must be one of require, verify-ca, or verify-full in production"
+        )
+    if sslmode in _CA_REQUIRED_SSLMODES:
+        cert_path = (settings.db_sslrootcert or "").strip()
+        if not cert_path:
+            raise ValueError(
+                f"FACE_DB_SSLROOTCERT must be configured when FACE_DB_SSLMODE is {sslmode}"
+            )
+        p = Path(cert_path)
+        if not p.is_file() or not os.access(p, os.R_OK):
+            raise ValueError(
+                f"FACE_DB_SSLROOTCERT must point to an existing readable file when FACE_DB_SSLMODE is {sslmode}"
+            )
 
 
 def load_settings() -> Settings:
@@ -134,6 +161,16 @@ def load_settings() -> Settings:
     pool_max = _get_int("FACE_DB_POOL_MAX", None, 10, minimum=1, maximum=100)
     if pool_max < pool_min:
         raise ValueError("FACE_DB_POOL_MAX must be >= FACE_DB_POOL_MIN")
+
+    environment = _get_env("FACE_ENV", "APP_ENV", "development").lower()
+    default_sslmode = "require" if environment in _PRODUCTION_ENVS else "prefer"
+    db_sslmode = _get_env("FACE_DB_SSLMODE", None, default_sslmode).lower()
+    if db_sslmode not in _ALLOWED_SSLMODES:
+        raise ValueError(
+            "FACE_DB_SSLMODE must be one of: "
+            + ", ".join(sorted(_ALLOWED_SSLMODES))
+        )
+    db_sslrootcert = _get_env("FACE_DB_SSLROOTCERT", None, "")
 
     return Settings(
         db_host=_get_env("FACE_DB_HOST", "DB_HOST", "localhost"),
@@ -172,6 +209,8 @@ def load_settings() -> Settings:
         service_api_key_header=_get_env(
             "FACE_SERVICE_API_KEY_HEADER", None, "X-Service-Key"
         ),
-        environment=_get_env("FACE_ENV", "APP_ENV", "development").lower(),
+        environment=environment,
         docs_enabled=_get_bool("FACE_DOCS_ENABLED", default=False),
+        db_sslmode=db_sslmode,
+        db_sslrootcert=db_sslrootcert,
     )
